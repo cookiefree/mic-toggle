@@ -16,8 +16,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Mic Toggle")]
 [assembly: AssemblyProduct("Mic Toggle")]
 [assembly: AssemblyDescription("Turn a microphone on and off from the Windows tray")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace MicToggle
 {
@@ -263,9 +263,9 @@ namespace MicToggle
         }
     }
 
-    // ---- Global hotkey (Ctrl+Alt+M) ----
+    // ---- Hidden window: receives the global hotkey (Ctrl+Alt+M) and owns the tray menu ----
 
-    class HotkeyWindow : NativeWindow, IDisposable
+    class HiddenWindow : NativeWindow, IDisposable
     {
         [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);
         [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
@@ -275,24 +275,22 @@ namespace MicToggle
         const uint MOD_ALT = 0x1, MOD_CONTROL = 0x2, MOD_NOREPEAT = 0x4000;
         const uint VK_M = 0x4D;
 
-        public const string Display = "Ctrl+Alt+M";
-        public event EventHandler Pressed;
+        public const string HotkeyText = "Ctrl+Alt+M";
+        public event EventHandler HotkeyPressed;
         bool registered;
 
-        public HotkeyWindow()
+        public HiddenWindow()
         {
-            var cp = new CreateParams();
-            cp.Parent = new IntPtr(-3); // HWND_MESSAGE: an invisible message-only window
-            CreateHandle(cp);
+            CreateHandle(new CreateParams()); // invisible top-level window
         }
 
-        public bool Register()
+        public bool RegisterHotkey()
         {
             if (!registered) registered = RegisterHotKey(Handle, HotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_M);
             return registered;
         }
 
-        public void Unregister()
+        public void UnregisterHotkey()
         {
             if (registered) UnregisterHotKey(Handle, HotkeyId);
             registered = false;
@@ -300,14 +298,80 @@ namespace MicToggle
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_HOTKEY && Pressed != null) Pressed(this, EventArgs.Empty);
+            if (m.Msg == WM_HOTKEY && HotkeyPressed != null) HotkeyPressed(this, EventArgs.Empty);
             base.WndProc(ref m);
         }
 
         public void Dispose()
         {
-            Unregister();
+            UnregisterHotkey();
             DestroyHandle();
+        }
+    }
+
+    // ---- The real Windows popup menu, so it looks exactly like other tray apps and follows the theme ----
+
+    class NativeMenu : IDisposable
+    {
+        [DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
+        [DllImport("user32.dll")] static extern bool DestroyMenu(IntPtr menu);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool AppendMenu(IntPtr menu, uint flags, UIntPtr id, string text);
+        [DllImport("user32.dll")] static extern int TrackPopupMenuEx(IntPtr menu, uint flags, int x, int y, IntPtr hwnd, IntPtr tpm);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        // Undocumented uxtheme exports (Windows 10 1903+) that let Win32 menus use dark mode.
+        [DllImport("uxtheme.dll", EntryPoint = "#135")] static extern int SetPreferredAppMode(int mode);
+        [DllImport("uxtheme.dll", EntryPoint = "#136")] static extern void FlushMenuThemes();
+
+        const uint MF_GRAYED = 0x1, MF_CHECKED = 0x8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
+        const uint TPM_RIGHTBUTTON = 0x2, TPM_NONOTIFY = 0x80, TPM_RETURNCMD = 0x100;
+
+        readonly IntPtr handle = CreatePopupMenu();
+        bool owned = true;
+
+        // Follow the Windows light/dark app theme.
+        public static void UseSystemTheme()
+        {
+            try
+            {
+                SetPreferredAppMode(1); // AllowDark: dark when Windows is in dark mode
+                FlushMenuThemes();
+            }
+            catch
+            {
+            }
+        }
+
+        public void Add(int id, string text, bool enabled, bool isChecked)
+        {
+            AppendMenu(handle, (enabled ? 0 : MF_GRAYED) | (isChecked ? MF_CHECKED : 0), (UIntPtr)(uint)id, text);
+        }
+
+        public void AddSeparator()
+        {
+            AppendMenu(handle, MF_SEPARATOR, UIntPtr.Zero, null);
+        }
+
+        public void AddSubmenu(string text, NativeMenu submenu)
+        {
+            AppendMenu(handle, MF_POPUP, (UIntPtr)(ulong)submenu.handle.ToInt64(), text);
+            submenu.owned = false; // destroyed together with this menu
+        }
+
+        // Shows the menu at the cursor and returns the chosen id, or 0 if dismissed.
+        public int Show(IntPtr owner)
+        {
+            SetForegroundWindow(owner);
+            Point p = Cursor.Position;
+            int id = TrackPopupMenuEx(handle, TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD, p.X, p.Y, owner, IntPtr.Zero);
+            PostMessage(owner, 0, IntPtr.Zero, IntPtr.Zero); // WM_NULL, so the menu closes properly next time
+            return id;
+        }
+
+        public void Dispose()
+        {
+            if (owned) DestroyMenu(handle);
         }
     }
 
@@ -353,11 +417,13 @@ namespace MicToggle
 
     class TrayApp : ApplicationContext
     {
+        const int CmdToggle = 1, CmdStartup = 2, CmdNotifications = 3, CmdHotkey = 4, CmdSoundSettings = 5, CmdExit = 6;
+        const int CmdDeviceFirst = 100;
+
         readonly NotifyIcon tray;
-        readonly HotkeyWindow hotkey;
+        readonly HiddenWindow window;
         readonly System.Windows.Forms.Timer timer;
         readonly Icon iconOn, iconOff, iconMissing;
-        readonly ToolStripMenuItem statusItem, toggleItem, deviceMenu, startupItem, notifyItem, hotkeyItem;
         int shownState = -1;
 
         public TrayApp()
@@ -378,46 +444,15 @@ namespace MicToggle
             iconOff = Icons.Microphone(Color.FromArgb(231, 76, 60), true);
             iconMissing = Icons.Microphone(Color.Gray, false);
 
-            statusItem = new ToolStripMenuItem("") { Enabled = false };
-            toggleItem = new ToolStripMenuItem("", null, delegate { Toggle(); });
-            toggleItem.ShortcutKeyDisplayString = HotkeyWindow.Display;
-            toggleItem.Font = new Font(toggleItem.Font, FontStyle.Bold);
-            deviceMenu = new ToolStripMenuItem("Microphone");
-            deviceMenu.DropDownItems.Add("(loading)");
-            startupItem = new ToolStripMenuItem("Start with Windows", null, delegate { ToggleStartup(); });
-            notifyItem = new ToolStripMenuItem("Show notifications", null, delegate
-            {
-                Settings.Notifications = !Settings.Notifications;
-                Settings.Save();
-            });
-            hotkeyItem = new ToolStripMenuItem("Hotkey (" + HotkeyWindow.Display + ")", null, delegate
-            {
-                Settings.Hotkey = !Settings.Hotkey;
-                Settings.Save();
-                ApplyHotkey();
-            });
+            window = new HiddenWindow();
+            window.HotkeyPressed += delegate { Toggle(); };
 
-            var menu = new ContextMenuStrip();
-            menu.Items.AddRange(new ToolStripItem[]
+            tray = new NotifyIcon();
+            tray.MouseClick += delegate(object s, MouseEventArgs e)
             {
-                statusItem,
-                toggleItem,
-                new ToolStripSeparator(),
-                deviceMenu,
-                startupItem,
-                notifyItem,
-                hotkeyItem,
-                new ToolStripSeparator(),
-                new ToolStripMenuItem("Sound settings", null, delegate { OpenSoundSettings(); }),
-                new ToolStripMenuItem("Exit", null, delegate { ExitThread(); }),
-            });
-            menu.Opening += delegate { UpdateMenu(); };
-
-            tray = new NotifyIcon { ContextMenuStrip = menu };
-            tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Toggle(); };
-
-            hotkey = new HotkeyWindow();
-            hotkey.Pressed += delegate { Toggle(); };
+                if (e.Button == MouseButtons.Left) Toggle();
+                else if (e.Button == MouseButtons.Right) ShowMenu();
+            };
 
             RefreshIcon(true);
             tray.Visible = true;
@@ -427,6 +462,57 @@ namespace MicToggle
             timer = new System.Windows.Forms.Timer { Interval = 2000 };
             timer.Tick += delegate { RefreshIcon(false); };
             timer.Start();
+        }
+
+        void ShowMenu()
+        {
+            NativeMenu.UseSystemTheme(); // re-read in case the theme changed
+            int state = Audio.GetState(Settings.DeviceId);
+            var devices = Audio.List();
+            int choice;
+
+            using (var menu = new NativeMenu())
+            {
+                var micMenu = new NativeMenu();
+                bool selectedFound = false;
+                for (int i = 0; i < devices.Count; i++)
+                {
+                    bool selected = string.Equals(devices[i].Id, Settings.DeviceId, StringComparison.OrdinalIgnoreCase);
+                    selectedFound |= selected;
+                    micMenu.Add(CmdDeviceFirst + i, devices[i].Name + (devices[i].State == Audio.Disabled ? "  (off)" : ""), true, selected);
+                }
+                if (!selectedFound && !string.IsNullOrEmpty(Settings.DeviceId))
+                    micMenu.Add(0, (Audio.NameOf(Settings.DeviceId) ?? "Selected microphone") + "  (not connected)", false, true);
+                else if (devices.Count == 0)
+                    micMenu.Add(0, "No microphones found", false, false);
+
+                menu.Add(0, state == Audio.Active ? "Mic is ON" : state == Audio.Disabled ? "Mic is OFF" : "Mic not connected", false, false);
+                menu.Add(CmdToggle, (state == Audio.Active ? "Turn mic off" : "Turn mic on") + (Settings.Hotkey ? "\t" + HiddenWindow.HotkeyText : ""), state != 0, false);
+                menu.AddSeparator();
+                menu.AddSubmenu("Microphone", micMenu);
+                menu.Add(CmdStartup, "Start with Windows", true, Startup.Enabled);
+                menu.Add(CmdNotifications, "Show notifications", true, Settings.Notifications);
+                menu.Add(CmdHotkey, "Hotkey (" + HiddenWindow.HotkeyText + ")", true, Settings.Hotkey);
+                menu.AddSeparator();
+                menu.Add(CmdSoundSettings, "Sound settings", true, false);
+                menu.Add(CmdExit, "Exit", true, false);
+
+                choice = menu.Show(window.Handle);
+            }
+
+            switch (choice)
+            {
+                case CmdToggle: Toggle(); break;
+                case CmdStartup: ToggleStartup(); break;
+                case CmdNotifications: Settings.Notifications = !Settings.Notifications; Settings.Save(); break;
+                case CmdHotkey: Settings.Hotkey = !Settings.Hotkey; Settings.Save(); ApplyHotkey(); break;
+                case CmdSoundSettings: OpenSoundSettings(); break;
+                case CmdExit: ExitThread(); break;
+                default:
+                    int index = choice - CmdDeviceFirst;
+                    if (index >= 0 && index < devices.Count) SelectDevice(devices[index].Id);
+                    break;
+            }
         }
 
         void Toggle()
@@ -463,36 +549,6 @@ namespace MicToggle
             tray.Text = text.Length > 63 ? text.Substring(0, 60) + "..." : text;
         }
 
-        void UpdateMenu()
-        {
-            int state = Audio.GetState(Settings.DeviceId);
-            statusItem.Text = state == Audio.Active ? "Mic is ON" : state == Audio.Disabled ? "Mic is OFF" : "Mic not connected";
-            toggleItem.Text = state == Audio.Active ? "Turn mic off" : "Turn mic on";
-            toggleItem.Enabled = state != 0;
-
-            deviceMenu.DropDownItems.Clear();
-            bool selectedFound = false;
-            foreach (var device in Audio.List())
-            {
-                var d = device;
-                var item = new ToolStripMenuItem(d.Name + (d.State == Audio.Disabled ? "  (off)" : ""), null, delegate { SelectDevice(d.Id); });
-                item.Checked = string.Equals(d.Id, Settings.DeviceId, StringComparison.OrdinalIgnoreCase);
-                selectedFound |= item.Checked;
-                deviceMenu.DropDownItems.Add(item);
-            }
-            if (!selectedFound && !string.IsNullOrEmpty(Settings.DeviceId))
-            {
-                string name = Audio.NameOf(Settings.DeviceId) ?? "Selected microphone";
-                deviceMenu.DropDownItems.Insert(0, new ToolStripMenuItem(name + "  (not connected)") { Checked = true, Enabled = false });
-            }
-            if (deviceMenu.DropDownItems.Count == 0)
-                deviceMenu.DropDownItems.Add(new ToolStripMenuItem("No microphones found") { Enabled = false });
-
-            startupItem.Checked = Startup.Enabled;
-            notifyItem.Checked = Settings.Notifications;
-            hotkeyItem.Checked = Settings.Hotkey;
-        }
-
         void SelectDevice(string id)
         {
             Settings.DeviceId = id;
@@ -516,11 +572,11 @@ namespace MicToggle
         {
             if (!Settings.Hotkey)
             {
-                hotkey.Unregister();
+                window.UnregisterHotkey();
                 return;
             }
-            if (!hotkey.Register())
-                Notify(HotkeyWindow.Display + " is already used by another app, so the hotkey is unavailable.", ToolTipIcon.Warning, true);
+            if (!window.RegisterHotkey())
+                Notify(HiddenWindow.HotkeyText + " is already used by another app, so the hotkey is unavailable.", ToolTipIcon.Warning, true);
         }
 
         static void OpenSoundSettings()
@@ -542,7 +598,7 @@ namespace MicToggle
         protected override void ExitThreadCore()
         {
             timer.Stop();
-            hotkey.Dispose();
+            window.Dispose();
             tray.Visible = false;
             tray.Dispose();
             base.ExitThreadCore();

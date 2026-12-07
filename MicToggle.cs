@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Mic Toggle")]
 [assembly: AssemblyProduct("Mic Toggle")]
 [assembly: AssemblyDescription("Turn a microphone on and off from the Windows tray")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace MicToggle
 {
@@ -385,8 +385,8 @@ namespace MicToggle
     {
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
 
-        public static readonly string[] Styles = { "Color", "White", "Terminal", "Hanzi" };
-        public static readonly string[] StyleNames = { "Color", "White", "Terminal  >_", "Hanzi  漢字" };
+        public static readonly string[] Styles = { "Color", "White", "Terminal", "Hanzi", "Critter" };
+        public static readonly string[] StyleNames = { "Color", "White", "Terminal  >_", "Hanzi  漢字", "Claude critter" };
 
         public static bool LightTaskbar()
         {
@@ -432,6 +432,17 @@ namespace MicToggle
                     Glyph(size, "無", faint, cjk, FontStyle.Regular, 1.0f),  // none
                     Glyph(size, "聲", bright, cjk, FontStyle.Regular, 1.0f), // voice
                     Glyph(size, "靜", muted, cjk, FontStyle.Regular, 1.0f),  // silence
+                };
+            }
+
+            if (style == "Critter")
+            {
+                Color orange = Color.FromArgb(217, 119, 87);
+                return new[]
+                {
+                    Critter(size, Color.FromArgb(128, 128, 128), false, null),
+                    Critter(size, orange, true, null),
+                    Critter(size, orange, false, bright),
                 };
             }
 
@@ -486,6 +497,56 @@ namespace MicToggle
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.DrawString(text, font, brush, x, y, format);
                 return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        // 16x16 pixel art of the little orange Claude Code critter.
+        // # body, e eye top (open only), E eye bottom, s closed-eyelid pixel (asleep only), z the sleeping "z".
+        static readonly string[] CritterPixels =
+        {
+            "...........zzzz.",
+            ".............z..",
+            "............z...",
+            "...........zzzz.",
+            "................",
+            "..############..",
+            "..############..",
+            "..##e######e##..",
+            "..##Es####sE##..",
+            "################",
+            "################",
+            "..############..",
+            "..############..",
+            "...#.#....#.#...",
+            "...#.#....#.#...",
+            "................",
+        };
+
+        // Awake: eyes open. Asleep: eyes shut (one-pixel slits), plus a "z" if zColor is given.
+        static Icon Critter(int size, Color body, bool awake, Color? zColor)
+        {
+            Color eye = Color.FromArgb(25, 25, 25);
+            using (var pixels = new Bitmap(16, 16))
+            {
+                for (int y = 0; y < 16; y++)
+                    for (int x = 0; x < 16; x++)
+                    {
+                        char c = CritterPixels[y][x];
+                        if (c == '#') pixels.SetPixel(x, y, body);
+                        else if (c == 'e') pixels.SetPixel(x, y, awake ? eye : body);
+                        else if (c == 'E') pixels.SetPixel(x, y, eye);
+                        else if (c == 's') pixels.SetPixel(x, y, awake ? body : eye);
+                        else if (c == 'z' && !awake && zColor.HasValue) pixels.SetPixel(x, y, zColor.Value);
+                    }
+
+                using (var bmp = new Bitmap(size, size))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(pixels, 0, 0, size, size);
+                    return Icon.FromHandle(bmp.GetHicon());
+                }
             }
         }
 

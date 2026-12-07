@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -16,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Mic Toggle")]
 [assembly: AssemblyProduct("Mic Toggle")]
 [assembly: AssemblyDescription("Turn a microphone on and off from the Windows tray")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace MicToggle
 {
@@ -190,6 +191,7 @@ namespace MicToggle
         public static string DeviceId = "";
         public static bool Notifications = true;
         public static bool Hotkey = true;
+        public static string IconStyle = Icons.Styles[0];
 
         public static void Load()
         {
@@ -205,6 +207,7 @@ namespace MicToggle
                     if (key == "Device") DeviceId = value;
                     else if (key == "Notifications") Notifications = value != "0";
                     else if (key == "Hotkey") Hotkey = value != "0";
+                    else if (key == "IconStyle" && Array.IndexOf(Icons.Styles, value) >= 0) IconStyle = value;
                 }
             }
             catch
@@ -222,6 +225,7 @@ namespace MicToggle
                     "Device=" + DeviceId,
                     "Notifications=" + (Notifications ? "1" : "0"),
                     "Hotkey=" + (Hotkey ? "1" : "0"),
+                    "IconStyle=" + IconStyle,
                 });
             }
             catch
@@ -379,14 +383,121 @@ namespace MicToggle
 
     static class Icons
     {
-        public static Icon Microphone(Color color, bool crossedOut)
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
+
+        public static readonly string[] Styles = { "Color", "White", "Terminal", "Hanzi" };
+        public static readonly string[] StyleNames = { "Color", "White", "Terminal  >_", "Hanzi  漢字" };
+
+        public static bool LightTaskbar()
         {
-            using (var bmp = new Bitmap(32, 32))
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                    return key != null && Convert.ToInt32(key.GetValue("SystemUsesLightTheme", 0)) == 1;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // Returns icons indexed by mic state: 0 = not connected, 1 = on, 2 = off.
+        public static Icon[] Build(string style, bool light)
+        {
+            int size = SystemInformation.SmallIconSize.Width;
+            Color bright = light ? Color.FromArgb(25, 25, 25) : Color.FromArgb(240, 240, 240);
+            Color muted = light ? Color.FromArgb(105, 105, 105) : Color.FromArgb(150, 150, 150);
+            Color faint = light ? Color.FromArgb(170, 170, 170) : Color.FromArgb(90, 90, 90);
+
+            if (style == "White")
+                return new[] { Microphone(size, faint, false), Microphone(size, bright, false), Microphone(size, bright, true) };
+
+            if (style == "Terminal")
+            {
+                Color green = light ? Color.FromArgb(0, 135, 60) : Color.FromArgb(80, 250, 123);
+                string mono = FirstFont("Cascadia Mono", "Consolas", "Lucida Console");
+                return new[]
+                {
+                    Glyph(size, "?_", faint, mono, FontStyle.Bold, 0.82f),
+                    Glyph(size, ">_", green, mono, FontStyle.Bold, 0.82f),
+                    Glyph(size, "x_", muted, mono, FontStyle.Bold, 0.82f),
+                };
+            }
+
+            if (style == "Hanzi")
+            {
+                string cjk = FirstFont("Microsoft JhengHei UI", "Microsoft JhengHei", "Microsoft YaHei UI", "MingLiU", "SimSun");
+                return new[]
+                {
+                    Glyph(size, "無", faint, cjk, FontStyle.Regular, 1.0f),  // none
+                    Glyph(size, "聲", bright, cjk, FontStyle.Regular, 1.0f), // voice
+                    Glyph(size, "靜", muted, cjk, FontStyle.Regular, 1.0f),  // silence
+                };
+            }
+
+            return new[]
+            {
+                Microphone(size, Color.Gray, false),
+                Microphone(size, Color.FromArgb(46, 204, 113), false),
+                Microphone(size, Color.FromArgb(231, 76, 60), true),
+            };
+        }
+
+        public static void Free(Icon[] icons)
+        {
+            if (icons == null) return;
+            foreach (var icon in icons)
+            {
+                IntPtr handle = icon.Handle;
+                icon.Dispose();
+                DestroyIcon(handle);
+            }
+        }
+
+        static string FirstFont(params string[] names)
+        {
+            using (var installed = new InstalledFontCollection())
+            {
+                foreach (var name in names)
+                    foreach (var family in installed.Families)
+                        if (string.Equals(family.Name, name, StringComparison.OrdinalIgnoreCase)) return name;
+            }
+            return names[names.Length - 1];
+        }
+
+        // Text drawn so its visible ink is centered in the icon.
+        static Icon Glyph(int size, string text, Color color, string fontName, FontStyle style, float scale)
+        {
+            using (var bmp = new Bitmap(size, size))
+            using (var g = Graphics.FromImage(bmp))
+            using (var font = new Font(fontName, size * scale, style, GraphicsUnit.Pixel))
+            using (var brush = new SolidBrush(color))
+            using (var format = new StringFormat(StringFormat.GenericTypographic))
+            {
+                format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+                RectangleF ink;
+                using (var path = new GraphicsPath())
+                {
+                    path.AddString(text, font.FontFamily, (int)style, font.Size, PointF.Empty, format);
+                    ink = path.GetBounds();
+                }
+                float x = (float)Math.Round((size - ink.Width) / 2f - ink.Left);
+                float y = (float)Math.Round((size - ink.Height) / 2f - ink.Top);
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.DrawString(text, font, brush, x, y, format);
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        static Icon Microphone(int size, Color color, bool crossedOut)
+        {
+            using (var bmp = new Bitmap(size, size))
             using (var g = Graphics.FromImage(bmp))
             using (var brush = new SolidBrush(color))
             using (var pen = new Pen(color, 3f))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.ScaleTransform(size / 32f, size / 32f); // drawn on a 32x32 grid
                 pen.StartCap = pen.EndCap = LineCap.Round;
 
                 using (var capsule = new GraphicsPath())
@@ -404,9 +515,9 @@ namespace MicToggle
                 {
                     // Cut a transparent gap, then draw the slash inside it.
                     g.CompositingMode = CompositingMode.SourceCopy;
-                    using (var gap = new Pen(Color.Transparent, 7f)) g.DrawLine(gap, 4, 4, 28, 28);
+                    using (var gap = new Pen(Color.Transparent, 8f)) g.DrawLine(gap, 3, 3, 29, 29);
                     g.CompositingMode = CompositingMode.SourceOver;
-                    g.DrawLine(pen, 5, 5, 27, 27);
+                    using (var slash = new Pen(color, 3.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(slash, 6, 6, 26, 26);
                 }
                 return Icon.FromHandle(bmp.GetHicon());
             }
@@ -418,12 +529,14 @@ namespace MicToggle
     class TrayApp : ApplicationContext
     {
         const int CmdToggle = 1, CmdStartup = 2, CmdNotifications = 3, CmdHotkey = 4, CmdSoundSettings = 5, CmdExit = 6;
-        const int CmdDeviceFirst = 100;
+        const int CmdDeviceFirst = 100, CmdStyleFirst = 200;
 
         readonly NotifyIcon tray;
         readonly HiddenWindow window;
         readonly System.Windows.Forms.Timer timer;
-        readonly Icon iconOn, iconOff, iconMissing;
+        Icon[] icons;
+        string iconsStyle;
+        bool iconsLight;
         int shownState = -1;
 
         public TrayApp()
@@ -439,10 +552,6 @@ namespace MicToggle
                 }
                 Settings.Save();
             }
-
-            iconOn = Icons.Microphone(Color.FromArgb(46, 204, 113), false);
-            iconOff = Icons.Microphone(Color.FromArgb(231, 76, 60), true);
-            iconMissing = Icons.Microphone(Color.Gray, false);
 
             window = new HiddenWindow();
             window.HotkeyPressed += delegate { Toggle(); };
@@ -490,6 +599,10 @@ namespace MicToggle
                 menu.Add(CmdToggle, (state == Audio.Active ? "Turn mic off" : "Turn mic on") + (Settings.Hotkey ? "\t" + HiddenWindow.HotkeyText : ""), state != 0, false);
                 menu.AddSeparator();
                 menu.AddSubmenu("Microphone", micMenu);
+                var styleMenu = new NativeMenu();
+                for (int i = 0; i < Icons.Styles.Length; i++)
+                    styleMenu.Add(CmdStyleFirst + i, Icons.StyleNames[i], true, Settings.IconStyle == Icons.Styles[i]);
+                menu.AddSubmenu("Icon style", styleMenu);
                 menu.Add(CmdStartup, "Start with Windows", true, Startup.Enabled);
                 menu.Add(CmdNotifications, "Show notifications", true, Settings.Notifications);
                 menu.Add(CmdHotkey, "Hotkey (" + HiddenWindow.HotkeyText + ")", true, Settings.Hotkey);
@@ -511,6 +624,13 @@ namespace MicToggle
                 default:
                     int index = choice - CmdDeviceFirst;
                     if (index >= 0 && index < devices.Count) SelectDevice(devices[index].Id);
+                    int styleIndex = choice - CmdStyleFirst;
+                    if (styleIndex >= 0 && styleIndex < Icons.Styles.Length)
+                    {
+                        Settings.IconStyle = Icons.Styles[styleIndex];
+                        Settings.Save();
+                        RefreshIcon(true);
+                    }
                     break;
             }
         }
@@ -538,11 +658,24 @@ namespace MicToggle
 
         void RefreshIcon(bool force)
         {
+            // Rebuild the icons when the style or the taskbar's light/dark theme changes.
+            Icon[] oldIcons = null;
+            bool light = Icons.LightTaskbar();
+            if (icons == null || iconsStyle != Settings.IconStyle || iconsLight != light)
+            {
+                oldIcons = icons;
+                icons = Icons.Build(Settings.IconStyle, light);
+                iconsStyle = Settings.IconStyle;
+                iconsLight = light;
+                force = true;
+            }
+
             int state = Audio.GetState(Settings.DeviceId);
             if (!force && state == shownState) return;
             shownState = state;
 
-            tray.Icon = state == Audio.Active ? iconOn : state == Audio.Disabled ? iconOff : iconMissing;
+            tray.Icon = icons[state];
+            Icons.Free(oldIcons);
             string label = state == Audio.Active ? "Mic ON" : state == Audio.Disabled ? "Mic OFF" : "Mic not connected";
             string name = Audio.NameOf(Settings.DeviceId);
             string text = name == null ? label : label + " - " + name;

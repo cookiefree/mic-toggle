@@ -1,6 +1,6 @@
 # Mic Toggle
 
-A Windows tray icon that turns your microphone on and off with one click or `Ctrl+Alt+M`.
+A Windows tray icon that turns your microphone on and off with one click or a hotkey (`Ctrl+Alt+M` by default).
 
 Useful for Bluetooth headsets: while the headset mic is on, Windows plays everything in muffled call
 quality. Turn the mic off for full sound, and back on when you need to talk.
@@ -11,7 +11,7 @@ quality. Turn the mic off for full sound, and back on when you need to talk.
 2. Run it. If SmartScreen warns, click **More info > Run anyway**.
 3. The icon appears next to the clock (possibly behind the **^** arrow).
 
-Right-click the icon to pick the microphone or turn on **Start with Windows**.
+Right-click the icon for options: microphone, hotkey, icon style, sound and **Start with Windows**.
 
 ## Build
 

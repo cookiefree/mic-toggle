@@ -18,8 +18,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Mic Toggle")]
 [assembly: AssemblyProduct("Mic Toggle")]
 [assembly: AssemblyDescription("Turn a microphone on and off from the Windows tray")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 namespace MicToggle
 {
@@ -192,6 +192,8 @@ namespace MicToggle
         public static string DeviceId = "";
         public static bool Notifications = true;
         public static bool Hotkey = true;
+        public static uint HotkeyMods = Shortcut.DefaultMods;
+        public static uint HotkeyKey = Shortcut.DefaultKey;
         public static string IconStyle = Icons.Styles[0];
         public static string Sound = Sounds.Ids[0];
 
@@ -209,8 +211,15 @@ namespace MicToggle
                     if (key == "Device") DeviceId = value;
                     else if (key == "Notifications") Notifications = value != "0";
                     else if (key == "Hotkey") Hotkey = value != "0";
+                    else if (key == "HotkeyMods") uint.TryParse(value, out HotkeyMods);
+                    else if (key == "HotkeyKey") uint.TryParse(value, out HotkeyKey);
                     else if (key == "IconStyle" && Array.IndexOf(Icons.Styles, value) >= 0) IconStyle = value;
                     else if (key == "Sound" && Array.IndexOf(Sounds.Ids, value) >= 0) Sound = value;
+                }
+                if (Shortcut.Problem(HotkeyMods, HotkeyKey) != null)
+                {
+                    HotkeyMods = Shortcut.DefaultMods;
+                    HotkeyKey = Shortcut.DefaultKey;
                 }
             }
             catch
@@ -228,6 +237,8 @@ namespace MicToggle
                     "Device=" + DeviceId,
                     "Notifications=" + (Notifications ? "1" : "0"),
                     "Hotkey=" + (Hotkey ? "1" : "0"),
+                    "HotkeyMods=" + HotkeyMods,
+                    "HotkeyKey=" + HotkeyKey,
                     "IconStyle=" + IconStyle,
                     "Sound=" + Sound,
                 });
@@ -350,7 +361,79 @@ namespace MicToggle
         }
     }
 
-    // ---- Hidden window: receives the global hotkey (Ctrl+Alt+M) and owns the tray menu ----
+    // ---- Keyboard shortcut helpers ----
+
+    static class Shortcut
+    {
+        [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetKeyNameText(int lParam, System.Text.StringBuilder name, int size);
+
+        // RegisterHotKey modifier flags.
+        public const uint Alt = 0x1, Ctrl = 0x2, Shift = 0x4, Win = 0x8;
+        public const uint DefaultMods = Ctrl | Alt, DefaultKey = 0x4D; // Ctrl+Alt+M
+
+        public static string Describe(uint mods, uint vk)
+        {
+            var parts = new List<string>();
+            if ((mods & Ctrl) != 0) parts.Add("Ctrl");
+            if ((mods & Alt) != 0) parts.Add("Alt");
+            if ((mods & Shift) != 0) parts.Add("Shift");
+            if ((mods & Win) != 0) parts.Add("Win");
+            if (vk != 0) parts.Add(KeyName(vk));
+            return string.Join("+", parts.ToArray());
+        }
+
+        static string KeyName(uint vk)
+        {
+            var key = (Keys)vk;
+            if (key >= Keys.D0 && key <= Keys.D9) return ((char)('0' + (vk - (uint)Keys.D0))).ToString();
+            if ((key >= Keys.A && key <= Keys.Z) || (key >= Keys.F1 && key <= Keys.F24)) return key.ToString();
+            if (key >= Keys.NumPad0 && key <= Keys.NumPad9) return "Num " + (vk - (uint)Keys.NumPad0);
+            switch (key)
+            {
+                case Keys.Space: return "Space";
+                case Keys.Pause: return "Pause";
+                case Keys.Scroll: return "Scroll Lock";
+                case Keys.Insert: return "Insert";
+                case Keys.Delete: return "Delete";
+                case Keys.Home: return "Home";
+                case Keys.End: return "End";
+                case Keys.PageUp: return "Page Up";
+                case Keys.PageDown: return "Page Down";
+                case Keys.Up: return "Up";
+                case Keys.Down: return "Down";
+                case Keys.Left: return "Left";
+                case Keys.Right: return "Right";
+                case Keys.Back: return "Backspace";
+                case Keys.Tab: return "Tab";
+                case Keys.Enter: return "Enter";
+                case Keys.Escape: return "Esc";
+                case Keys.Multiply: return "Num *";
+                case Keys.Add: return "Num +";
+                case Keys.Subtract: return "Num -";
+                case Keys.Divide: return "Num /";
+                case Keys.Decimal: return "Num .";
+            }
+            uint scan = MapVirtualKey(vk, 0);
+            var name = new System.Text.StringBuilder(32);
+            if (scan != 0 && GetKeyNameText((int)(scan << 16), name, name.Capacity) > 0) return name.ToString();
+            return key.ToString();
+        }
+
+        // Returns why a shortcut can't be used, or null if it's fine.
+        public static string Problem(uint mods, uint vk)
+        {
+            var key = (Keys)vk;
+            bool standalone = (key >= Keys.F1 && key <= Keys.F24) || key == Keys.Pause || key == Keys.Scroll;
+            if (vk == 0) return "Now press a key to go with it.";
+            if (mods == 0 && !standalone) return "Add Ctrl, Alt, Shift or Win, or use an F-key on its own.";
+            if (mods == Shift && !standalone) return "Shift alone would get in the way of typing. Add Ctrl, Alt or Win.";
+            if (mods == Alt && (key == Keys.F4 || key == Keys.Tab || key == Keys.Escape || key == Keys.Space)) return "Windows uses that one. Pick another.";
+            return null;
+        }
+    }
+
+    // ---- Hidden window: receives the global hotkey and owns the tray menu ----
 
     class HiddenWindow : NativeWindow, IDisposable
     {
@@ -359,10 +442,8 @@ namespace MicToggle
 
         const int WM_HOTKEY = 0x0312;
         const int HotkeyId = 1;
-        const uint MOD_ALT = 0x1, MOD_CONTROL = 0x2, MOD_NOREPEAT = 0x4000;
-        const uint VK_M = 0x4D;
+        const uint MOD_NOREPEAT = 0x4000;
 
-        public const string HotkeyText = "Ctrl+Alt+M";
         public event EventHandler HotkeyPressed;
         bool registered;
 
@@ -371,9 +452,10 @@ namespace MicToggle
             CreateHandle(new CreateParams()); // invisible top-level window
         }
 
-        public bool RegisterHotkey()
+        public bool RegisterHotkey(uint mods, uint vk)
         {
-            if (!registered) registered = RegisterHotKey(Handle, HotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_M);
+            UnregisterHotkey();
+            registered = RegisterHotKey(Handle, HotkeyId, mods | MOD_NOREPEAT, vk);
             return registered;
         }
 
@@ -393,6 +475,155 @@ namespace MicToggle
         {
             UnregisterHotkey();
             DestroyHandle();
+        }
+    }
+
+    // ---- "Change shortcut" window: press the combo you want ----
+
+    class ShortcutDialog : Form
+    {
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+        [DllImport("user32.dll")] static extern short GetKeyState(int vk);
+
+        public uint Mods { get; private set; }
+        public uint Key { get; private set; }
+
+        readonly Func<uint, uint, string> tryApply; // registers the shortcut; returns an error or null
+        readonly Label combo, hint;
+        readonly Button save;
+        readonly Color text, dim, warn;
+        readonly bool dark;
+
+        public ShortcutDialog(uint mods, uint key, Func<uint, uint, string> tryApply)
+        {
+            this.tryApply = tryApply;
+            dark = !AppsUseLightTheme();
+            Color back = dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
+            Color box = dark ? Color.FromArgb(45, 45, 45) : Color.White;
+            text = dark ? Color.FromArgb(255, 255, 255) : Color.FromArgb(26, 26, 26);
+            dim = dark ? Color.FromArgb(160, 160, 160) : Color.FromArgb(95, 95, 95);
+            warn = dark ? Color.FromArgb(255, 153, 102) : Color.FromArgb(190, 70, 20);
+
+            float s;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) s = g.DpiX / 96f;
+            Func<float, int> px = delegate(float v) { return (int)Math.Round(v * s); };
+
+            Text = "Mic Toggle shortcut";
+            Font = new Font("Segoe UI", 9f);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = false;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = back;
+            ForeColor = text;
+            ClientSize = new Size(px(380), px(196));
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            var title = new Label { Text = "Press the shortcut you want to use", AutoSize = false, Location = new Point(px(20), px(16)), Size = new Size(px(340), px(22)) };
+            combo = new Label
+            {
+                AutoSize = false, TextAlign = ContentAlignment.MiddleCenter, BackColor = box,
+                Font = new Font("Segoe UI Semibold", 16f), Location = new Point(px(20), px(42)), Size = new Size(px(340), px(56)),
+            };
+            hint = new Label { AutoSize = false, ForeColor = dim, Location = new Point(px(20), px(106)), Size = new Size(px(340), px(36)) };
+
+            var reset = MakeButton("Reset", px(20), px(150), px(80), px(30));
+            reset.Click += delegate { SetCombo(Shortcut.DefaultMods, Shortcut.DefaultKey); };
+            var cancel = MakeButton("Cancel", px(196), px(150), px(80), px(30));
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
+            save = MakeButton("Save", px(282), px(150), px(78), px(30));
+            save.Click += delegate { Save(); };
+
+            Controls.AddRange(new Control[] { title, combo, hint, reset, cancel, save });
+            SetCombo(mods, key);
+            hint.Text = "Esc to cancel, Enter to save.";
+        }
+
+        Button MakeButton(string label, int x, int y, int w, int h)
+        {
+            var b = new Button { Text = label, Location = new Point(x, y), Size = new Size(w, h), TabStop = false };
+            if (dark)
+            {
+                b.FlatStyle = FlatStyle.Flat;
+                b.BackColor = Color.FromArgb(55, 55, 55);
+                b.ForeColor = text;
+                b.FlatAppearance.BorderColor = Color.FromArgb(80, 80, 80);
+                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(65, 65, 65);
+                b.FlatAppearance.MouseDownBackColor = Color.FromArgb(45, 45, 45);
+            }
+            return b;
+        }
+
+        static bool AppsUseLightTheme()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                    return key != null && Convert.ToInt32(key.GetValue("AppsUseLightTheme", 1)) == 1;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int on = dark ? 1 : 0;
+            try { DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { } // dark title bar
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            Activate();
+        }
+
+        void SetCombo(uint mods, uint key)
+        {
+            Mods = mods;
+            Key = key;
+            combo.Text = Shortcut.Describe(mods, key);
+            string problem = Shortcut.Problem(mods, key);
+            hint.Text = problem ?? "Press Save to use this shortcut.";
+            hint.ForeColor = problem == null ? dim : warn;
+            save.Enabled = problem == null;
+        }
+
+        void Save()
+        {
+            if (!save.Enabled) return;
+            string error = tryApply(Mods, Key);
+            if (error != null)
+            {
+                hint.Text = error;
+                hint.ForeColor = warn;
+                return;
+            }
+            DialogResult = DialogResult.OK;
+        }
+
+        // Catches every key, including Alt combos, Tab and Space, before the buttons see them.
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            Keys key = keyData & Keys.KeyCode;
+            Keys mods = keyData & Keys.Modifiers;
+            bool win = GetKeyState(0x5B) < 0 || GetKeyState(0x5C) < 0;
+
+            if (mods == Keys.None && !win && key == Keys.Escape) { DialogResult = DialogResult.Cancel; return true; }
+            if (mods == Keys.None && !win && key == Keys.Enter) { Save(); return true; }
+
+            uint m = 0;
+            if ((mods & Keys.Control) != 0) m |= Shortcut.Ctrl;
+            if ((mods & Keys.Alt) != 0) m |= Shortcut.Alt;
+            if ((mods & Keys.Shift) != 0) m |= Shortcut.Shift;
+            if (win) m |= Shortcut.Win;
+
+            bool modifierOnly = key == Keys.ControlKey || key == Keys.ShiftKey || key == Keys.Menu || key == Keys.LWin || key == Keys.RWin;
+            SetCombo(m, modifierOnly ? 0 : (uint)key);
+            return true;
         }
     }
 
@@ -672,7 +903,7 @@ namespace MicToggle
 
     class TrayApp : ApplicationContext
     {
-        const int CmdToggle = 1, CmdStartup = 2, CmdNotifications = 3, CmdHotkey = 4, CmdSoundSettings = 5, CmdExit = 6;
+        const int CmdToggle = 1, CmdStartup = 2, CmdNotifications = 3, CmdHotkey = 4, CmdSoundSettings = 5, CmdExit = 6, CmdHotkeyChange = 7;
         const int CmdDeviceFirst = 100, CmdStyleFirst = 200, CmdSoundFirst = 300;
 
         readonly NotifyIcon tray;
@@ -739,7 +970,8 @@ namespace MicToggle
                     micMenu.Add(0, "No microphones found", false, false);
 
                 menu.Add(0, state == Audio.Active ? "Mic is ON" : state == Audio.Disabled ? "Mic is OFF" : "Mic not connected", false, false);
-                menu.Add(CmdToggle, (state == Audio.Active ? "Turn mic off" : "Turn mic on") + (Settings.Hotkey ? "\t" + HiddenWindow.HotkeyText : ""), state != 0, false);
+                string hotkeyText = Shortcut.Describe(Settings.HotkeyMods, Settings.HotkeyKey);
+                menu.Add(CmdToggle, (state == Audio.Active ? "Turn mic off" : "Turn mic on") + (Settings.Hotkey ? "\t" + hotkeyText : ""), state != 0, false);
                 menu.AddSeparator();
                 menu.AddSubmenu("Microphone", micMenu);
                 var styleMenu = new NativeMenu();
@@ -755,7 +987,10 @@ namespace MicToggle
                 menu.AddSubmenu("Sound", soundMenu);
                 menu.Add(CmdStartup, "Start with Windows", true, Startup.Enabled);
                 menu.Add(CmdNotifications, "Show notifications", true, Settings.Notifications);
-                menu.Add(CmdHotkey, "Hotkey (" + HiddenWindow.HotkeyText + ")", true, Settings.Hotkey);
+                var hotkeyMenu = new NativeMenu();
+                hotkeyMenu.Add(CmdHotkey, "Enabled", true, Settings.Hotkey);
+                hotkeyMenu.Add(CmdHotkeyChange, "Change shortcut...", true, false);
+                menu.AddSubmenu("Hotkey\t" + hotkeyText, hotkeyMenu);
                 menu.AddSeparator();
                 menu.Add(CmdSoundSettings, "Sound settings", true, false);
                 menu.Add(CmdExit, "Exit", true, false);
@@ -769,6 +1004,7 @@ namespace MicToggle
                 case CmdStartup: ToggleStartup(); break;
                 case CmdNotifications: Settings.Notifications = !Settings.Notifications; Settings.Save(); break;
                 case CmdHotkey: Settings.Hotkey = !Settings.Hotkey; Settings.Save(); ApplyHotkey(); break;
+                case CmdHotkeyChange: ChangeHotkey(); break;
                 case CmdSoundSettings: OpenSoundSettings(); break;
                 case CmdExit: ExitThread(); break;
                 default:
@@ -866,8 +1102,38 @@ namespace MicToggle
                 window.UnregisterHotkey();
                 return;
             }
-            if (!window.RegisterHotkey())
-                Notify(HiddenWindow.HotkeyText + " is already used by another app, so the hotkey is unavailable.", ToolTipIcon.Warning, true);
+            if (!window.RegisterHotkey(Settings.HotkeyMods, Settings.HotkeyKey))
+                Notify(Shortcut.Describe(Settings.HotkeyMods, Settings.HotkeyKey) + " is already used by another app. Right-click the icon to pick another hotkey.", ToolTipIcon.Warning, true);
+        }
+
+        bool shortcutDialogOpen;
+
+        void ChangeHotkey()
+        {
+            if (shortcutDialogOpen) return;
+            shortcutDialogOpen = true;
+            window.UnregisterHotkey(); // so the current shortcut can be pressed inside the dialog
+            try
+            {
+                using (var dialog = new ShortcutDialog(Settings.HotkeyMods, Settings.HotkeyKey, delegate(uint mods, uint key)
+                {
+                    return window.RegisterHotkey(mods, key) ? null : Shortcut.Describe(mods, key) + " is already used by another app. Try a different one.";
+                }))
+                {
+                    if (dialog.ShowDialog() == DialogResult.OK)
+                    {
+                        Settings.HotkeyMods = dialog.Mods;
+                        Settings.HotkeyKey = dialog.Key;
+                        Settings.Hotkey = true;
+                        Settings.Save();
+                    }
+                }
+            }
+            finally
+            {
+                shortcutDialogOpen = false;
+                ApplyHotkey();
+            }
         }
 
         static void OpenSoundSettings()

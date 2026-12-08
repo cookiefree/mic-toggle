@@ -18,8 +18,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Mic Toggle")]
 [assembly: AssemblyProduct("Mic Toggle")]
 [assembly: AssemblyDescription("Turn a microphone on and off from the Windows tray")]
-[assembly: AssemblyVersion("1.5.0.0")]
-[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyFileVersion("1.6.0.0")]
 
 namespace MicToggle
 {
@@ -916,6 +916,9 @@ namespace MicToggle
         bool iconsLight;
         int shownState = -1;
 
+        // Mics this app turned off, so Exit can turn them back on. Never includes mics disabled elsewhere.
+        readonly List<string> disabledByApp = new List<string>();
+
         public TrayApp()
         {
             Settings.Load();
@@ -945,7 +948,7 @@ namespace MicToggle
 
             // Picks up changes made elsewhere (Sound settings, headphones connecting or disconnecting).
             timer = new System.Windows.Forms.Timer { Interval = 2000 };
-            timer.Tick += delegate { RefreshIcon(false); };
+            timer.Tick += delegate { RefreshIcon(false); ForgetMicsEnabledElsewhere(); };
             timer.Start();
         }
 
@@ -1008,7 +1011,7 @@ namespace MicToggle
                 case CmdHotkey: Settings.Hotkey = !Settings.Hotkey; Settings.Save(); ApplyHotkey(); break;
                 case CmdHotkeyChange: ChangeHotkey(); break;
                 case CmdSoundSettings: OpenSoundSettings(); break;
-                case CmdExit: ExitThread(); break;
+                case CmdExit: ReenableMicsDisabledByApp(); ExitThread(); break;
                 default:
                     int index = choice - CmdDeviceFirst;
                     if (index >= 0 && index < devices.Count) SelectDevice(devices[index].Id);
@@ -1047,6 +1050,9 @@ namespace MicToggle
                 return;
             }
 
+            ForgetMic(id);
+            if (!turnOn) disabledByApp.Add(id);
+
             RefreshIcon(true);
             Sounds.Play(Settings.Sound, turnOn);
             Notify((turnOn ? "Mic ON: " : "Mic OFF: ") + (Audio.NameOf(id) ?? "microphone"), ToolTipIcon.None, false);
@@ -1076,6 +1082,27 @@ namespace MicToggle
             string name = Audio.NameOf(Settings.DeviceId);
             string text = name == null ? label : label + " - " + name;
             tray.Text = text.Length > 63 ? text.Substring(0, 60) + "..." : text;
+        }
+
+        void ForgetMic(string id)
+        {
+            disabledByApp.RemoveAll(delegate(string d) { return string.Equals(d, id, StringComparison.OrdinalIgnoreCase); });
+        }
+
+        // A mic turned back on elsewhere (e.g. Sound settings) is no longer ours to restore,
+        // even if it gets disabled again outside the app later.
+        void ForgetMicsEnabledElsewhere()
+        {
+            disabledByApp.RemoveAll(delegate(string d) { return Audio.GetState(d) == Audio.Active; });
+        }
+
+        // Called on Exit from the tray menu. Covers every mic the app muted, not just the selected one.
+        void ReenableMicsDisabledByApp()
+        {
+            ForgetMicsEnabledElsewhere();
+            foreach (var id in disabledByApp)
+                if (Audio.GetState(id) == Audio.Disabled) Audio.SetEnabled(id, true);
+            disabledByApp.Clear();
         }
 
         void SelectDevice(string id)

@@ -13,6 +13,12 @@ quality. Turn the mic off for full sound, and back on when you need to talk.
 2. Run it. If SmartScreen warns, click **More info > Run anyway**.
 3. The icon appears next to the clock (possibly behind the **^** arrow).
 
+To check that the exe was built from this repo by GitHub Actions:
+
+```powershell
+gh attestation verify MicToggle.exe --repo cookiefree/mic-toggle
+```
+
 Right-click the icon for options: microphone, hotkey, icon style, sound and **Start with Windows**.
 
 ![Icon styles](docs/styles.png)

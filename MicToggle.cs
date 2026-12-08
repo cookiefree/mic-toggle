@@ -195,7 +195,7 @@ namespace MicToggle
         public static uint HotkeyMods = Shortcut.DefaultMods;
         public static uint HotkeyKey = Shortcut.DefaultKey;
         public static string IconStyle = Icons.Styles[0];
-        public static string Sound = "triple_step";
+        public static string Sound = Sounds.Ids[0];
 
         public static void Load()
         {
@@ -253,8 +253,10 @@ namespace MicToggle
 
     static class Sounds
     {
-        public static readonly string[] Ids = { "none", "classic_tap", "deep_chime", "double_tap", "octave_jump", "pickup_knock", "triple_step" };
-        public static readonly string[] Names = { "No sound", "Classic tap", "Deep chime", "Double tap", "Octave jump", "Pickup knock", "Triple step" };
+        // Ids match the file names in the sounds folder ("triple_step" is shown as "Default tap").
+        public const string None = "none";
+        public static readonly string[] Ids = { "triple_step", "classic_tap", "deep_chime", "double_tap", "octave_jump", "pickup_knock", None };
+        public static readonly string[] Names = { "Default tap", "Classic tap", "Deep chime", "Double tap", "Octave jump", "Pickup knock", "No sound" };
 
         // Bluetooth headsets put their audio link to sleep when idle and cut off the start of a new
         // sound while it wakes up. A short silent lead-in gets cut instead of the sound itself.
@@ -265,7 +267,7 @@ namespace MicToggle
 
         public static void Play(string id, bool unmute)
         {
-            if (id == Ids[0]) return;
+            if (id == None) return;
             try
             {
                 string name = id + (unmute ? "_unmute" : "_mute") + ".wav";
@@ -716,9 +718,9 @@ namespace MicToggle
         }
 
         // Returns icons indexed by mic state: 0 = not connected, 1 = on, 2 = off.
-        public static Icon[] Build(string style, bool light)
+        public static Icon[] Build(string style, bool light, int size = 0)
         {
-            int size = SystemInformation.SmallIconSize.Width;
+            if (size <= 0) size = SystemInformation.SmallIconSize.Width;
             Color bright = light ? Color.FromArgb(25, 25, 25) : Color.FromArgb(240, 240, 240);
             Color muted = light ? Color.FromArgb(105, 105, 105) : Color.FromArgb(150, 150, 150);
             Color faint = light ? Color.FromArgb(170, 170, 170) : Color.FromArgb(90, 90, 90);
@@ -982,7 +984,7 @@ namespace MicToggle
                 for (int i = 0; i < Sounds.Ids.Length; i++)
                 {
                     soundMenu.Add(CmdSoundFirst + i, Sounds.Names[i], true, Settings.Sound == Sounds.Ids[i]);
-                    if (i == 0) soundMenu.AddSeparator();
+                    if (i == Sounds.Ids.Length - 2) soundMenu.AddSeparator(); // before "No sound"
                 }
                 menu.AddSubmenu("Sound", soundMenu);
                 menu.Add(CmdStartup, "Start with Windows", true, Startup.Enabled);

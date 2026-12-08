@@ -195,7 +195,7 @@ namespace MicToggle
         public static uint HotkeyMods = Shortcut.DefaultMods;
         public static uint HotkeyKey = Shortcut.DefaultKey;
         public static string IconStyle = Icons.Styles[0];
-        public static string Sound = Sounds.Ids[0];
+        public static string Sound = "triple_step";
 
         public static void Load()
         {
@@ -370,7 +370,7 @@ namespace MicToggle
 
         // RegisterHotKey modifier flags.
         public const uint Alt = 0x1, Ctrl = 0x2, Shift = 0x4, Win = 0x8;
-        public const uint DefaultMods = Ctrl | Alt, DefaultKey = 0x4D; // Ctrl+Alt+M
+        public const uint DefaultMods = Alt, DefaultKey = 0x4D; // Alt+M
 
         public static string Describe(uint mods, uint vk)
         {

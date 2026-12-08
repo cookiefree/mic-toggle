@@ -13,6 +13,9 @@ $out  = Join-Path $PSScriptRoot 'MicToggle.exe'
 $cscArgs = @('/nologo', '/target:winexe', '/optimize+', "/out:$out",
              '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll')
 if (Test-Path $icon) { $cscArgs += "/win32icon:$icon" }
+# Sounds are embedded in the exe, so it stays a single file.
+Get-ChildItem (Join-Path $PSScriptRoot 'sounds') -Filter *.wav -ErrorAction SilentlyContinue |
+    ForEach-Object { $cscArgs += "/resource:$($_.FullName),$($_.Name)" }
 $cscArgs += $src
 
 & $csc @cscArgs

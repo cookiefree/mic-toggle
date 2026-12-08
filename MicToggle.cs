@@ -8,6 +8,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Media;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -17,8 +18,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Mic Toggle")]
 [assembly: AssemblyProduct("Mic Toggle")]
 [assembly: AssemblyDescription("Turn a microphone on and off from the Windows tray")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 namespace MicToggle
 {
@@ -192,6 +193,7 @@ namespace MicToggle
         public static bool Notifications = true;
         public static bool Hotkey = true;
         public static string IconStyle = Icons.Styles[0];
+        public static string Sound = Sounds.Ids[0];
 
         public static void Load()
         {
@@ -208,6 +210,7 @@ namespace MicToggle
                     else if (key == "Notifications") Notifications = value != "0";
                     else if (key == "Hotkey") Hotkey = value != "0";
                     else if (key == "IconStyle" && Array.IndexOf(Icons.Styles, value) >= 0) IconStyle = value;
+                    else if (key == "Sound" && Array.IndexOf(Sounds.Ids, value) >= 0) Sound = value;
                 }
             }
             catch
@@ -226,10 +229,90 @@ namespace MicToggle
                     "Notifications=" + (Notifications ? "1" : "0"),
                     "Hotkey=" + (Hotkey ? "1" : "0"),
                     "IconStyle=" + IconStyle,
+                    "Sound=" + Sound,
                 });
             }
             catch
             {
+            }
+        }
+    }
+
+    // ---- Mute/unmute sounds, embedded in the exe from the sounds folder ----
+
+    static class Sounds
+    {
+        public static readonly string[] Ids = { "none", "classic_tap", "deep_chime", "double_tap", "octave_jump", "pickup_knock", "triple_step" };
+        public static readonly string[] Names = { "No sound", "Classic tap", "Deep chime", "Double tap", "Octave jump", "Pickup knock", "Triple step" };
+
+        // Bluetooth headsets put their audio link to sleep when idle and cut off the start of a new
+        // sound while it wakes up. A short silent lead-in gets cut instead of the sound itself.
+        const int LeadInMs = 200;
+
+        static readonly Dictionary<string, byte[]> cache = new Dictionary<string, byte[]>();
+        static SoundPlayer player;
+
+        public static void Play(string id, bool unmute)
+        {
+            if (id == Ids[0]) return;
+            try
+            {
+                string name = id + (unmute ? "_unmute" : "_mute") + ".wav";
+                byte[] wav;
+                if (!cache.TryGetValue(name, out wav))
+                {
+                    using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+                    {
+                        if (stream == null) return;
+                        var buffer = new MemoryStream();
+                        stream.CopyTo(buffer);
+                        wav = WithLeadingSilence(buffer.ToArray(), LeadInMs);
+                    }
+                    cache[name] = wav;
+                }
+                if (player != null) { player.Stop(); player.Dispose(); }
+                player = new SoundPlayer(new MemoryStream(wav));
+                player.Play(); // plays in the background
+            }
+            catch
+            {
+            }
+        }
+
+        // Returns a copy of a PCM WAV file with silence added at the start.
+        static byte[] WithLeadingSilence(byte[] wav, int ms)
+        {
+            int pos = 12, fmtPos = -1, fmtLen = 0, dataPos = -1, dataLen = 0;
+            while (pos + 8 <= wav.Length)
+            {
+                string chunk = System.Text.Encoding.ASCII.GetString(wav, pos, 4);
+                int len = BitConverter.ToInt32(wav, pos + 4);
+                if (chunk == "fmt ") { fmtPos = pos + 8; fmtLen = len; }
+                else if (chunk == "data") { dataPos = pos + 8; dataLen = Math.Min(len, wav.Length - dataPos); break; }
+                pos += 8 + len + (len & 1);
+            }
+            if (fmtPos < 0 || dataPos < 0 || BitConverter.ToInt16(wav, fmtPos) != 1) return wav; // not plain PCM: leave as is
+            int byteRate = BitConverter.ToInt32(wav, fmtPos + 8);
+            int blockAlign = BitConverter.ToInt16(wav, fmtPos + 12);
+            int bits = BitConverter.ToInt16(wav, fmtPos + 14);
+            int silenceLen = byteRate * ms / 1000 / blockAlign * blockAlign;
+            var silence = new byte[silenceLen];
+            if (bits == 8) for (int i = 0; i < silenceLen; i++) silence[i] = 128; // 8-bit PCM silence is 128, not 0
+
+            using (var output = new MemoryStream())
+            using (var w = new BinaryWriter(output))
+            {
+                w.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
+                w.Write(4 + 8 + fmtLen + 8 + silenceLen + dataLen);
+                w.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
+                w.Write(fmtLen);
+                w.Write(wav, fmtPos, fmtLen);
+                w.Write(System.Text.Encoding.ASCII.GetBytes("data"));
+                w.Write(silenceLen + dataLen);
+                w.Write(silence);
+                w.Write(wav, dataPos, dataLen);
+                w.Flush();
+                return output.ToArray();
             }
         }
     }
@@ -590,7 +673,7 @@ namespace MicToggle
     class TrayApp : ApplicationContext
     {
         const int CmdToggle = 1, CmdStartup = 2, CmdNotifications = 3, CmdHotkey = 4, CmdSoundSettings = 5, CmdExit = 6;
-        const int CmdDeviceFirst = 100, CmdStyleFirst = 200;
+        const int CmdDeviceFirst = 100, CmdStyleFirst = 200, CmdSoundFirst = 300;
 
         readonly NotifyIcon tray;
         readonly HiddenWindow window;
@@ -623,7 +706,6 @@ namespace MicToggle
                 if (e.Button == MouseButtons.Left) Toggle();
                 else if (e.Button == MouseButtons.Right) ShowMenu();
             };
-
             RefreshIcon(true);
             tray.Visible = true;
             ApplyHotkey();
@@ -664,6 +746,13 @@ namespace MicToggle
                 for (int i = 0; i < Icons.Styles.Length; i++)
                     styleMenu.Add(CmdStyleFirst + i, Icons.StyleNames[i], true, Settings.IconStyle == Icons.Styles[i]);
                 menu.AddSubmenu("Icon style", styleMenu);
+                var soundMenu = new NativeMenu();
+                for (int i = 0; i < Sounds.Ids.Length; i++)
+                {
+                    soundMenu.Add(CmdSoundFirst + i, Sounds.Names[i], true, Settings.Sound == Sounds.Ids[i]);
+                    if (i == 0) soundMenu.AddSeparator();
+                }
+                menu.AddSubmenu("Sound", soundMenu);
                 menu.Add(CmdStartup, "Start with Windows", true, Startup.Enabled);
                 menu.Add(CmdNotifications, "Show notifications", true, Settings.Notifications);
                 menu.Add(CmdHotkey, "Hotkey (" + HiddenWindow.HotkeyText + ")", true, Settings.Hotkey);
@@ -692,6 +781,13 @@ namespace MicToggle
                         Settings.Save();
                         RefreshIcon(true);
                     }
+                    int soundIndex = choice - CmdSoundFirst;
+                    if (soundIndex >= 0 && soundIndex < Sounds.Ids.Length)
+                    {
+                        Settings.Sound = Sounds.Ids[soundIndex];
+                        Settings.Save();
+                        Sounds.Play(Settings.Sound, true); // preview
+                    }
                     break;
             }
         }
@@ -714,6 +810,7 @@ namespace MicToggle
             }
 
             RefreshIcon(true);
+            Sounds.Play(Settings.Sound, turnOn);
             Notify((turnOn ? "Mic ON: " : "Mic OFF: ") + (Audio.NameOf(id) ?? "microphone"), ToolTipIcon.None, false);
         }
 
